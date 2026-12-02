@@ -232,7 +232,11 @@ namespace osu_replay_renderer_netcore
                     return;
                 }
                 
-                var orvConfig = Config.ReadFromFile(orvConfigPath[0]);
+                var configPath = orvConfigPath[0];
+                if (!Path.IsPathRooted(configPath))
+                    configPath = Path.Combine(AppContext.BaseDirectory, configPath);
+
+                var orvConfig = Config.ReadFromFile(configPath);
                 bool apiView = generalView.Triggered && generalView[0] == "api";
 
                 if (downloadReplay.Triggered)

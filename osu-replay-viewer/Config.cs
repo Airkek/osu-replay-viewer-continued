@@ -78,18 +78,14 @@ public class Config
 
     public static Config ReadFromFile(string file)
     {
-        Config res = null;
         if (File.Exists(file))
         {
             var configText = File.ReadAllText(file);
-            res = JsonConvert.DeserializeObject<Config>(configText, new StringEnumConverter());
+            return JsonConvert.DeserializeObject<Config>(configText, new StringEnumConverter());
         }
-        else
-        {
-            res = new Config();
-        }
-        
-        res.SaveToFile(file); // update schema
+
+        var res = new Config();
+        res.SaveToFile(file); // generate initial schema
         return res;
     }
 
