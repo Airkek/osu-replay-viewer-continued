@@ -1,14 +1,14 @@
 ﻿using AutoMapper.Internal;
 using osu.Framework.Allocation;
 using osu.Framework.Configuration;
-using osu.Framework.Graphics.Containers;
 using osu.Framework.Input;
 using osu.Framework.Screens;
+using osu.Framework.Testing;
 using osu.Framework.Timing;
 using osu.Game;
 using osu.Game.Beatmaps;
 using osu.Game.Database;
-using osu.Game.Graphics.Containers;
+using osu.Game.Graphics.UserInterface;
 using osu.Game.Online.API;
 using osu.Game.Online.API.Requests.Responses;
 using osu.Game.Online.Leaderboards;
@@ -470,6 +470,8 @@ namespace osu_replay_renderer_netcore
             config.SetValue(FrameworkSetting.VolumeMusic, settings.VolumeMusic);
             config.SetValue(FrameworkSetting.VolumeEffect, settings.VolumeEffects);
             config.SetValue(FrameworkSetting.VolumeUniversal, settings.VolumeMaster);
+            // The recorder already applies effects volume when mixing captured samples
+            LocalConfig.SetValue(OsuSetting.HitsoundVolume, Host is ReplayRecordGameHost ? 1.0 : settings.VolumeEffects);
             
             LocalConfig.SetValue(OsuSetting.HitLighting, false);
                 
@@ -672,27 +674,15 @@ namespace osu_replay_renderer_netcore
             if (newScreen is SoloResultsScreen soloResult)
             {
                 (Host as ReplayRecordGameHost)?.Segments?.EndGameplay();
-                soloResult.OnLoadComplete += (d) =>
+                soloResult.OnLoadComplete += _ =>
                 {
-                    //MethodInfo internalChildMethod = typeof(CompositeDrawable).GetDeclaredMethod("get_InternalChild");
-                    //GridContainer grid = internalChildMethod.Invoke(soloResult, null) as GridContainer;
-                    
-                    /*PropertyInfo internalChildProperty = typeof(CompositeDrawable).GetProperty("InternalChild", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
-            MethodInfo getter = internalChildProperty.GetGetMethod(nonPublic: true);
-            return getter.Invoke(drawable, null) as Drawable;*/
-
-                    MethodInfo scrollContentMethod = typeof(ResultsScreen).GetInstanceMethod("get_VerticalScrollContent");
-                    var scrollContent = scrollContentMethod.Invoke(soloResult, null) as OsuScrollContainer;
-
-                    var statisticsPanel = (scrollContent.Child as Container).Children[1] as StatisticsPanel;
-                    var container2 = DrawablesUtils.GetInternalChild(statisticsPanel) as Container;
-                    container2.Remove(container2.Children[1], true); // kill the loading spinner
-                    
-                    Scheduler.AddDelayed(() =>
+                    var statisticsPanel = soloResult.ChildrenOfType<StatisticsPanel>().FirstOrDefault();
+                    if (statisticsPanel != null)
                     {
-                        statisticsPanel.ToggleVisibility();
-                    }, 2500);
-                    
+                        statisticsPanel.ChildrenOfType<LoadingSpinner>().FirstOrDefault()?.Hide();
+                        Scheduler.AddDelayed(statisticsPanel.ToggleVisibility, 2500);
+                    }
+
                     if (Host is ReplayRecordGameHost)
                     {
                         Scheduler.AddDelayed(() =>
