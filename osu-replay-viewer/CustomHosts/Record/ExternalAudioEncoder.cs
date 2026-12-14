@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 
 namespace osu_replay_renderer_netcore.CustomHosts.Record
 {
@@ -15,6 +16,7 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
         
         private string FFmpegExec = "ffmpeg";
         private readonly int bitrate;
+        private CancellationTokenRegistration cancellation;
 
         public ExternalAudioEncoder(string outputPath, int sampleRate, int channels, string ffmpegExec = null, int bitrate = 192000)
         {
@@ -29,7 +31,9 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
             }
         }
 
-        public void Start()
+        public void Start() => Start(CancellationToken.None);
+
+        internal void Start(CancellationToken token)
         {
             FFmpeg = new Process
             {
@@ -48,6 +52,12 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
             Console.WriteLine($"Starting audio encoder: {OutputPath}");
             FFmpeg.Start();
             InputStream = FFmpeg.StandardInput.BaseStream;
+            var process = FFmpeg;
+            cancellation = token.Register(() =>
+            {
+                try { if (!process.HasExited) process.Kill(); }
+                catch (Exception error) when (error is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            });
         }
 
         public void Write(float[] data)
@@ -82,7 +92,8 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
             {
                 using var process = FFmpeg;
                 FFmpeg = null;
-                process.WaitForExit();
+                try { process.WaitForExit(); }
+                finally { cancellation.Dispose(); }
                 if (process.ExitCode != 0)
                     throw new InvalidDataException($"FFmpeg audio encode failed with exit code {process.ExitCode}");
             }

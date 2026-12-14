@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/CustomClocks/WrappedClock.cs" Link="WrappedClock.cs" />
+    <Compile Include="../../osu-replay-viewer/Record/SegmentPlan.cs" Link="SegmentPlan.cs" />
     <ProjectReference Include="../../submodules/osu/osu.Game/osu.Game.csproj" />
   </ItemGroup>
 </Project>

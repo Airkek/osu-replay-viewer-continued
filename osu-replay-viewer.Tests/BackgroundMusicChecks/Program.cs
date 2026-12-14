@@ -1,3 +1,4 @@
+using osu_replay_renderer_netcore.CustomHosts.Record;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using osu_replay_renderer_netcore.Audio;
@@ -126,6 +127,82 @@ try
         var actual = new float[512 * 2];
         ((IPcmSource)original).ReadFrames(0, actual);
         Assert(actual.AsSpan().SequenceEqual(Tone(48000, 48000 * 3).Data.AsSpan(0, actual.Length)), "foreground decoder was changed by cancellation");
+    });
+    foreach (double tempo in new[] { 1d, 1.5 })
+    {
+        Check($"streamed mix matches foreground AAC at tempo {tempo} with lead-in, EOF and looping effects", () =>
+        {
+            const int rate = 44100;
+            var source = Tone(rate, rate * 5);
+            var all = Segments(rate, -.15, 1, tempo, 360);
+            long total = all[^1].OutputEndSample + rate;
+            var effects = new RecordedAudioMixer(source.Format);
+            int voice = effects.StartVoice(2400, Tone(rate, 557), .2, 1.101, loop: true);
+            using var background = new BackgroundAudioRenderer(source.Format, effects, _ => source.CreateCopy(),
+                [all[0]], ffmpeg, 160000);
+            for (int i = 1; i < all.Length; i++)
+            {
+                if (i == 90) effects.UpdateVoice(all[i - 3].OutputStartSample, voice, .3, .9);
+                if (i == 270) effects.StopVoice(all[i - 1].OutputStartSample, voice);
+                background.Observe(all[i]);
+                if (i == 160)
+                {
+                    Assert(SpinWait.SpinUntil(() => background.MixedSamples > 0, TimeSpan.FromSeconds(10)),
+                        "worker failed to encode before completion");
+                }
+                if (i % 16 == 0) Thread.Sleep(2);
+            }
+            Assert(background.TryComplete(total, out string reason), "background AAC failed: " + reason);
+            string music = Path.Combine(directory, "reference.f32");
+            DynamicMusicRenderer.Render(source, all, total, music, ffmpeg);
+            var expected = new ExternalAudioEncoder(Path.Combine(directory, "reference.m4a"), rate, 2, ffmpeg, 160000);
+            expected.Start();
+            try { effects.Render(total, music, 1, expected.Write); }
+            finally { expected.Finish(); }
+            Assert(File.ReadAllBytes(expected.OutputPath).AsSpan().SequenceEqual(File.ReadAllBytes(background.OutputPath)),
+                "streamed AAC differs from foreground output");
+        });
+    }
+    Check("a late hitsound rejects background AAC and preserves the full timeline", () =>
+    {
+        var source = Tone(48000, 48000);
+        var segments = Segments(48000, 0, 1, 1, 48);
+        var effects = new RecordedAudioMixer(source.Format);
+        using var background = new BackgroundAudioRenderer(source.Format, effects, _ => source.CreateCopy(),
+            [segments[0]], ffmpeg, 160000);
+        foreach (var segment in segments.Skip(1)) background.Observe(segment);
+        Assert(SpinWait.SpinUntil(() => background.MixedSamples > 0, TimeSpan.FromSeconds(10)), "no audio progress");
+        effects.StartVoice(0, source, 1);
+        Assert(!background.TryComplete(48000, out string reason) && reason.Contains("Late hitsound"),
+            "late event did not trigger a retry: " + reason);
+        bool heard = false;
+        effects.Render(48000, null, 1, bytes => heard |= bytes.ContainsAnyExcept((byte)0));
+        Assert(heard, "late event lost during retry");
+    });
+    Check("tempo changes reject in-flight AAC for both music paths", () =>
+    {
+        var source = Tone(48000, 96000);
+        foreach (double initial in new[] { 1d, 1.5 })
+        {
+            var segments = Segments(48000, 0, 1, initial, 48);
+            using var background = new BackgroundAudioRenderer(source.Format, new RecordedAudioMixer(source.Format),
+                _ => source.CreateCopy(), [segments[0]], ffmpeg, 160000);
+            foreach (var segment in segments.Skip(1)) background.Observe(segment);
+            background.Observe(new(segments[^1].OutputEndSample, 48000, 1, 1, .9));
+            Assert(!background.TryComplete(48000, out string reason) && !string.IsNullOrEmpty(reason),
+                "changing music accepted a speculative track");
+        }
+    });
+    Check("cancellation releases a waiting mixer, decoder and temporary audio", () =>
+    {
+        var source = Tone(48000, 96000);
+        TrackingSource tracked = null;
+        var background = new BackgroundAudioRenderer(source.Format, new RecordedAudioMixer(source.Format),
+            _ => tracked = new TrackingSource(source.CreateCopy()), [new(0, 800, 0, 1, 1)], ffmpeg, 160000);
+        var timer = Stopwatch.StartNew();
+        background.Dispose();
+        Assert(timer.Elapsed < TimeSpan.FromSeconds(5) && tracked.Disposed && !Directory.Exists(background.DirectoryPath),
+            "cancellation retained the music source or output directory");
     });
     Console.WriteLine($"PASS {passed} background music checks");
 }

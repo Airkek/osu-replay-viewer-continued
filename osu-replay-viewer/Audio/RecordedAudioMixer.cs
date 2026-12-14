@@ -76,68 +76,85 @@ namespace osu_replay_renderer_netcore.Audio
             ValidateSample(totalSamples);
             ValidateGain(musicGain);
             ArgumentNullException.ThrowIfNull(write);
-            VoiceEvent[] orderedEvents;
-            lock (eventsLock)
-                orderedEvents = events.ToArray();
-            Array.Sort(orderedEvents, (a, b) =>
-            {
-                int order = a.Sample.CompareTo(b.Sample);
-                return order != 0 ? order : a.Order.CompareTo(b.Order);
-            });
-
             using var music = musicPcmPath == null ? null : File.OpenRead(musicPcmPath);
             if (music != null && music.Length != checked(totalSamples * format.Channels * sizeof(float)))
                 throw new InvalidDataException("The rendered music PCM length does not match the output timeline");
-            var musicBuffer = music == null ? null : new float[checked(chunkSamples * format.Channels)];
-            var mixer = new StreamingAudioMixer(format);
-            var voices = new Dictionary<int, StreamingAudioMixer.ActiveVoice>();
-            int eventIndex = 0;
-            long position = 0;
-            while (position < totalSamples)
+            new Playback(this, musicGain, write).Advance(music, totalSamples, final: true);
+        }
+
+        internal sealed class Playback(RecordedAudioMixer timeline, double musicGain, AudioPcmWriter write)
+        {
+            private readonly AudioFormat format = timeline.format;
+            private readonly StreamingAudioMixer mixer = new(timeline.format);
+            private readonly Dictionary<int, StreamingAudioMixer.ActiveVoice> voices = new();
+            private readonly PriorityQueue<VoiceEvent, (long, int)> pending = new();
+            private readonly float[] musicBuffer = new float[checked(chunkSamples * timeline.format.Channels)];
+            private int observed;
+            internal long Position { get; private set; }
+
+            internal void Advance(Stream music, long end, bool final = false)
             {
-                while (eventIndex < orderedEvents.Length && orderedEvents[eventIndex].Sample <= position)
+                if (end < Position) throw new InvalidDataException("Audio timeline moved backwards");
+                lock (timeline.eventsLock)
                 {
-                    var voiceEvent = orderedEvents[eventIndex++];
-                    switch (voiceEvent.Kind)
+                    while (observed < timeline.events.Count)
                     {
-                        case EventKind.Start:
-                            voices.Add(voiceEvent.Id, mixer.AddVoice(voiceEvent.Buffer, voiceEvent.Gain, voiceEvent.Rate, voiceEvent.Loop));
-                            break;
-                        case EventKind.Update:
-                            if (voices.TryGetValue(voiceEvent.Id, out var updatedVoice))
-                            {
-                                updatedVoice.Gain = voiceEvent.Gain;
-                                updatedVoice.Rate = voiceEvent.Rate;
-                            }
-                            break;
-                        case EventKind.Stop:
-                            if (voices.Remove(voiceEvent.Id, out var stoppedVoice))
-                                stoppedVoice.Stopped = true;
-                            break;
+                        var item = timeline.events[observed++];
+                        if (item.Sample < Position)
+                            throw new InvalidDataException("Late hitsound in already encoded audio");
+                        pending.Enqueue(item, (item.Sample, item.Order));
                     }
                 }
 
-                long nextEvent = eventIndex < orderedEvents.Length ? orderedEvents[eventIndex].Sample : totalSamples;
-                int count = (int)Math.Min(chunkSamples, Math.Min(totalSamples, nextEvent) - position);
-                ReadOnlySpan<float> musicSamples = ReadOnlySpan<float>.Empty;
-                if (music != null)
+                while (Position < end)
                 {
-                    var values = musicBuffer.AsSpan(0, checked(count * format.Channels));
-                    music.ReadExactly(MemoryMarshal.AsBytes(values));
-                    for (int i = 0; i < values.Length; i++)
+                    while (pending.TryPeek(out var voiceEvent, out _) && voiceEvent.Sample <= Position)
                     {
-                        if (!BitConverter.IsLittleEndian)
+                        pending.Dequeue();
+                        switch (voiceEvent.Kind)
                         {
-                            int bits = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(BitConverter.SingleToInt32Bits(values[i]));
-                            values[i] = BitConverter.Int32BitsToSingle(bits);
+                            case EventKind.Start:
+                                voices.Add(voiceEvent.Id, mixer.AddVoice(voiceEvent.Buffer, voiceEvent.Gain, voiceEvent.Rate, voiceEvent.Loop));
+                                break;
+                            case EventKind.Update:
+                                if (voices.TryGetValue(voiceEvent.Id, out var updatedVoice))
+                                {
+                                    updatedVoice.Gain = voiceEvent.Gain;
+                                    updatedVoice.Rate = voiceEvent.Rate;
+                                }
+                                break;
+                            case EventKind.Stop:
+                                if (voices.Remove(voiceEvent.Id, out var stoppedVoice))
+                                    stoppedVoice.Stopped = true;
+                                break;
                         }
-                        if (!float.IsFinite(values[i]))
-                            throw new InvalidDataException("The rendered music PCM contains a non-finite sample");
                     }
-                    musicSamples = values;
+
+                    // Keep the same chunk boundaries as a full render, including fractional voice offsets
+                    long nextEvent = pending.TryPeek(out var next, out _) ? next.Sample : long.MaxValue;
+                    long countAvailable = Math.Min(chunkSamples, nextEvent - Position);
+                    if (!final && end - Position < countAvailable) break;
+                    int count = (int)Math.Min(countAvailable, end - Position);
+                    ReadOnlySpan<float> musicSamples = ReadOnlySpan<float>.Empty;
+                    if (music != null)
+                    {
+                        var values = musicBuffer.AsSpan(0, checked(count * format.Channels));
+                        music.ReadExactly(MemoryMarshal.AsBytes(values));
+                        for (int i = 0; i < values.Length; i++)
+                        {
+                            if (!BitConverter.IsLittleEndian)
+                            {
+                                int bits = System.Buffers.Binary.BinaryPrimitives.ReverseEndianness(BitConverter.SingleToInt32Bits(values[i]));
+                                values[i] = BitConverter.Int32BitsToSingle(bits);
+                            }
+                            if (!float.IsFinite(values[i]))
+                                throw new InvalidDataException("The rendered music PCM contains a non-finite sample");
+                        }
+                        musicSamples = values;
+                    }
+                    write(mixer.MixChunk(count, musicSamples, musicGain));
+                    Position += count;
                 }
-                write(mixer.MixChunk(count, musicSamples, musicGain));
-                position += count;
             }
         }
 

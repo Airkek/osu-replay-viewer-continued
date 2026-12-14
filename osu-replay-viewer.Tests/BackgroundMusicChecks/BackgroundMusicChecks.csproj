@@ -16,6 +16,10 @@
     <Compile Include="../../osu-replay-viewer/Audio/Conversion/FloatWaveReader.cs" Link="FloatWaveReader.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/Conversion/DynamicMusicRenderer.cs" Link="DynamicMusicRenderer.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/Conversion/BackgroundMusicRenderer.cs" Link="BackgroundMusicRenderer.cs" />
+    <Compile Include="../../osu-replay-viewer/Audio/Conversion/BackgroundAudioRenderer.cs" Link="BackgroundAudioRenderer.cs" />
+    <Compile Include="../../osu-replay-viewer/Audio/RecordedAudioMixer.cs" Link="RecordedAudioMixer.cs" />
+    <Compile Include="../../osu-replay-viewer/Audio/StreamingAudioMixer.cs" Link="StreamingAudioMixer.cs" />
+    <Compile Include="../../osu-replay-viewer/CustomHosts/Record/ExternalAudioEncoder.cs" Link="ExternalAudioEncoder.cs" />
     <PackageReference Include="SoundTouch.Net" Version="2.3.2" />
     <PackageReference Include="ppy.ManagedBass" Version="2022.1216.0" />
   </ItemGroup>

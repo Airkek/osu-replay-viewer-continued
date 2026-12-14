@@ -14,6 +14,7 @@ using osu_replay_renderer_netcore.CustomHosts.CustomClocks;
 using osu_replay_renderer_netcore.CustomHosts.Record;
 using osu.Framework.Timing;
 using osu_replay_renderer_netcore.Online;
+using osu_replay_renderer_netcore.Record;
 
 namespace osu_replay_renderer_netcore
 {
@@ -24,15 +25,17 @@ namespace osu_replay_renderer_netcore
         
         static void Main(string[] args)
         {
-            try { Run(args); }
+            ParallelRender segments = null;
+            try { Run(args, ref segments); }
             catch (VaapiException error)
             {
                 Environment.ExitCode = 1;
                 Console.Error.WriteLine($"[VA-API] {error.Message}");
             }
+            finally { segments?.Dispose(); }
         }
 
-        private static void Run(string[] args)
+        private static void Run(string[] args, ref ParallelRender segments)
         {
             if (RealmLookup.TryHandleCommand(args, out int realmLookupExitCode))
             {
@@ -54,6 +57,7 @@ namespace osu_replay_renderer_netcore
             OptionDescription replayOutput;
 
             OptionDescription recordMode;
+            OptionDescription parallel;
             OptionDescription recordOutput;
 
             OptionDescription overrideOverlayOptions;
@@ -159,6 +163,13 @@ namespace osu_replay_renderer_netcore
                         DoubleDashes = new[] { "record" },
                         SingleDash = new[] { "R" }
                     },
+                    parallel = new()
+                    {
+                        Name = "Parallel recording",
+                        Description = "Experimental single-replay MP4 rendering with 2 to 4 video workers",
+                        DoubleDashes = new[] { "parallel" },
+                        Parameters = new[] { "processes" }
+                    },
                     recordOutput = new()
                     {
                         Name = "Record Output",
@@ -242,7 +253,7 @@ namespace osu_replay_renderer_netcore
                     return;
                 }
                 
-                var orvConfig = Config.ReadFromFile(orvConfigPath[0]);
+                var orvConfig = Config.ReadFromFile(orvConfigPath[0], !ParallelRender.IsChildProcess);
                 bool apiView = generalView.Triggered && generalView[0] == "api";
 
                 if (downloadReplay.Triggered)
@@ -276,6 +287,11 @@ namespace osu_replay_renderer_netcore
                     Console.WriteLine($"Downloaded replay: {path}");
                 }
 
+                segments = ParallelRender.Create(parallel.Triggered ? parallel[0] : null, orvConfig, orvConfigPath[0], recordOutput[0],
+                    generalView.Triggered ? generalView[0] : null, recordMode.Triggered && patched, osuGameName.Triggered);
+
+                if (segments != null) new ParallelPlaybackPatcher().DoPatching();
+
                 var gameName = GAME_NAME;
 
                 if (osuGameName.Triggered)
@@ -307,7 +323,7 @@ namespace osu_replay_renderer_netcore
                     {
                         FPS = orvConfig.RecordOptions.FrameRate,
                         Resolution = resolution,
-                        OutputPath = recordOutput[0],
+                        OutputPath = segments?.VideoPath ?? recordOutput[0],
                         Preset = orvConfig.FFmpegOptions.VideoEncoderPreset,
                         Encoder = orvConfig.FFmpegOptions.VideoEncoder,
                         Bitrate = orvConfig.FFmpegOptions.VideoEncoderBitrate,
@@ -373,7 +389,7 @@ namespace osu_replay_renderer_netcore
                         encoderLifetime = (IDisposable)encoder;
                     }
 
-                    host = new ReplayRecordGameHost(gameName, encoder, recordClock, orvConfig.RecordOptions.Renderer, patched, orvConfig.GameSettings);
+                    host = new ReplayRecordGameHost(gameName, encoder, recordClock, orvConfig.RecordOptions.Renderer, patched, orvConfig.GameSettings) { Segments = segments };
                 }
                 else
                 {
@@ -504,7 +520,9 @@ namespace osu_replay_renderer_netcore
 
             try
             {
-                safeRealm = osuGameName.Triggered ? new SafeRealmPatcher() : null;
+                safeRealm = osuGameName.Triggered || segments?.IsWorker == true ? new SafeRealmPatcher() : null;
+                if (!beatmapImport.Triggered && !applySkin.Triggered)
+                    segments?.StartWorkers(game);
                 host.Run(game);
             }
             finally

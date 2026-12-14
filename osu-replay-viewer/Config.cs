@@ -78,7 +78,7 @@ public class Config
     
     private Config() { }
 
-    public static Config ReadFromFile(string file)
+    public static Config ReadFromFile(string file, bool updateSchema = true)
     {
         Config res = null;
         if (File.Exists(file))
@@ -91,7 +91,7 @@ public class Config
             res = new Config();
         }
         
-        res.SaveToFile(file); // update schema
+        if (updateSchema) res.SaveToFile(file);
         return res;
     }
 

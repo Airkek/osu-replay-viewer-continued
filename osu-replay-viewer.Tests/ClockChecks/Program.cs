@@ -5,8 +5,57 @@ using osu.Game.Rulesets.Mods;
 using osu.Game.Rulesets.Objects;
 using osu.Game.Rulesets.UI;
 using osu_replay_renderer_netcore.CustomHosts.CustomClocks;
+using osu_replay_renderer_netcore.Record;
 
 int passed = 0;
+
+foreach (int workers in new[] { 2, 3, 4 })
+{
+    foreach (int terminal in new[] { 1, 55, 77, 101, 347 })
+    {
+        Check($"{workers} parallel workers cover each frame once when gameplay ends on frame {terminal}", () =>
+        {
+            const int fps = 60;
+            int total = terminal + 11 * fps;
+            var coverage = new int[total];
+            for (int index = 0; index <= workers; index++)
+            {
+                var plan = new SegmentPlan(workers, index, 100);
+                ulong written = 0;
+                for (int frame = 0; frame < total; frame++)
+                {
+                    if ((ulong)frame >= plan.Start)
+                    {
+                        coverage[frame]++;
+                        written++;
+                    }
+                    plan.Advance((ulong)frame + 1, frame + 1 == terminal);
+                    if ((ulong)frame + 1 == plan.End) break;
+                }
+                if (index < workers)
+                {
+                    Assert(written == plan.Length(index), "incorrect video segment length");
+                    continue;
+                }
+                Assert(written == (ulong)(total - terminal), "results were split between processes");
+                var manifest = plan.Manifest((ulong)total, fps).ToArray();
+                var durations = manifest.Where(x => x.StartsWith("duration ", StringComparison.Ordinal))
+                    .Select(x => double.Parse(x[9..], System.Globalization.CultureInfo.InvariantCulture)).ToArray();
+                Assert(durations.All(x => x > 0), "empty segment reached concat");
+                Equal(durations.Sum() * fps, total);
+                Assert(coverage.All(n => n == 1), "duplicate or missing frame");
+            }
+        });
+    }
+}
+
+Check("incomplete timeline cannot be concatenated", () =>
+{
+    var plan = new SegmentPlan(2, 2, 100);
+    try { plan.Manifest(90, 60).ToArray(); }
+    catch (InvalidOperationException) { return; }
+    throw new Exception("unfinished timeline was accepted");
+});
 
 Check("constant rate integrates across output frames", () =>
 {

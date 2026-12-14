@@ -81,16 +81,17 @@ namespace osu_replay_renderer_netcore.CustomHosts
         private IAdjustableAudioComponent gameplayTrack;
         private Func<double> gameplayOffset;
         private bool recordingStarted;
+        private bool encoderStarted;
         private double sampleGain;
 
         private FFmpegMusicSource musicSource;
-        private BackgroundMusicRenderer backgroundMusic;
-        private bool backgroundMusicAttempted;
+        private BackgroundAudioRenderer backgroundMusic;
         internal int BackgroundMusicWorkerStarts;
         internal int BackgroundMusicAccepted;
         internal int BackgroundMusicFallbacks;
         private bool isAudioPlayed = false;
-        public bool NeedAudio => isAudioPatched && recordedAudio is null;
+        internal ParallelRender Segments { get; init; }
+        public bool NeedAudio => isAudioPatched && recordedAudio is null && Segments?.IsWorker != true;
 
         private readonly GlRenderer rendererType;
         private RenderWrapper wrapper;
@@ -116,7 +117,6 @@ namespace osu_replay_renderer_netcore.CustomHosts
         {
             backgroundMusic?.Dispose();
             backgroundMusic = null;
-            backgroundMusicAttempted = false;
             musicSource?.Dispose();
             musicSource = source;
             audioFormat = source?.Format.CreateCopy() ?? new AudioFormat();
@@ -157,7 +157,7 @@ namespace osu_replay_renderer_netcore.CustomHosts
 
         private void RecordMusicInterval(double outputStart, double sourceStart, double duration, double rate)
         {
-            if (!recordingStarted || !isAudioPlayed || !isAudioPatched || rate <= 0)
+            if (!recordingStarted || !isAudioPlayed || recordedAudio == null || rate <= 0)
                 return;
             double frequency = gameplayTrack.AggregateFrequency.Value;
             double tempo = rate / frequency;
@@ -165,27 +165,30 @@ namespace osu_replay_renderer_netcore.CustomHosts
                 frequency, tempo, audioFormat.SampleRate);
             if (segment.OutputEndSample > segment.OutputStartSample)
             {
-                musicSegments.Add(segment);
-                if (!backgroundMusicAttempted)
+                if (backgroundMusic != null)
                 {
-                    backgroundMusicAttempted = true;
-                    if (musicSource != null && BackgroundMusicRenderer.CanStart(segment))
-                    {
-                        backgroundMusic = new BackgroundMusicRenderer(audioFormat, musicSource.CreateIndependent,
-                            segment, encoder.Config.FFmpegExec);
-                        BackgroundMusicWorkerStarts++;
-                        Console.WriteLine("Background music worker: started");
-                    }
+                    backgroundMusic.Observe(segment);
+                    return;
                 }
-                else
-                    backgroundMusic?.Observe(segment);
+                musicSegments.Add(segment);
+                if (musicSource != null && musicSegments.Count == 1)
+                {
+                    backgroundMusic = new BackgroundAudioRenderer(audioFormat, recordedAudio, musicSource.CreateIndependent,
+                        musicSegments, encoder.Config.FFmpegExec, encoder.Config.AudioBitrate ?? 192000);
+                    BackgroundMusicWorkerStarts++;
+                    Console.WriteLine("Background music worker: started");
+                }
             }
         }
 
         public void StartRecording()
         {
             timer.Reset();
-            encoder.Start();
+            if (Segments == null || Segments.StartFrame == 0)
+            {
+                encoder.Start();
+                encoderStarted = true;
+            }
             recordingStarted = true;
         }
 
@@ -201,7 +204,7 @@ namespace osu_replay_renderer_netcore.CustomHosts
             {
                 try
                 {
-                    encoder.Finish();
+                    if (encoderStarted) encoder.Finish();
                 }
                 finally
                 {
@@ -211,67 +214,69 @@ namespace osu_replay_renderer_netcore.CustomHosts
             timer.Stop();
 
             recordingStarted = false;
+            if (Segments?.IsWorker == true)
+            {
+                Segments.Report();
+                return;
+            }
             if (isAudioPatched && recordedAudio != null)
             {
                 Console.WriteLine("Rendering audio timeline...");
                 var sw = new Stopwatch();
                 sw.Start();
-                string directory = Path.Combine(Path.GetTempPath(), $"orv-audio-{Guid.NewGuid():N}");
-                Directory.CreateDirectory(directory);
+                string directory = backgroundMusic?.DirectoryPath ?? Directory.CreateTempSubdirectory("orv-audio-").FullName;
                 string extension = Path.GetExtension(encoder.Config.OutputPath);
                 string tempOutput = encoder.Config.OutputPath + $".{Guid.NewGuid():N}.muxed{extension}";
                 try
                 {
                     long samples = CurrentOutputSample;
-                    string musicPath = musicSource == null ? null : Path.Combine(directory, "music.f32");
-                    using (musicSource)
+                    string audioPath = backgroundMusic?.OutputPath ?? Path.Combine(directory, "audio.m4a");
+                    bool prepared = false;
+                    if (backgroundMusic != null)
                     {
-                        bool prepared = false;
-                        if (backgroundMusic != null)
+                        prepared = backgroundMusic.TryComplete(samples, out string reason);
+                        if (prepared)
                         {
-                            try
-                            {
-                                prepared = backgroundMusic.TryComplete(musicSegments.ToArray(), samples, musicPath, out string reason);
-                                if (prepared)
-                                {
-                                    BackgroundMusicAccepted++;
-                                    Console.WriteLine("Background music worker: accepted");
-                                }
-                                else
-                                {
-                                    BackgroundMusicFallbacks++;
-                                    Console.WriteLine($"Background music worker: fallback ({reason})");
-                                }
-                            }
-                            finally
-                            {
-                                backgroundMusic.Dispose();
-                                backgroundMusic = null;
-                            }
+                            BackgroundMusicAccepted++;
+                            Console.WriteLine($"Background music worker: accepted, audio finalized in {sw.ElapsedMilliseconds}ms");
                         }
-                        if (!prepared && musicSource != null)
+                        else
+                        {
+                            BackgroundMusicFallbacks++;
+                            Console.WriteLine($"Background music worker: fallback ({reason})");
+                        }
+                    }
+                    if (!prepared)
+                    {
+                        string musicPath = musicSource == null ? null : Path.Combine(directory, "music.f32");
+                        if (musicSource != null)
                             DynamicMusicRenderer.Render(musicSource, musicSegments, samples, musicPath, encoder.Config.FFmpegExec);
+                        var audioEncoder = new ExternalAudioEncoder(audioPath, audioFormat.SampleRate, audioFormat.Channels,
+                            encoder.Config.FFmpegExec, encoder.Config.AudioBitrate ?? 192000);
+                        audioEncoder.Start();
+                        try { recordedAudio.Render(samples, musicPath, 1, audioEncoder.Write); }
+                        finally { audioEncoder.Finish(); }
                     }
-                    var audioEncoder = new ExternalAudioEncoder(Path.Combine(directory, "audio.m4a"),
-                        audioFormat.SampleRate, audioFormat.Channels, encoder.Config.FFmpegExec, encoder.Config.AudioBitrate ?? 192000);
-                    audioEncoder.Start();
-                    try
+                    if (Segments != null)
                     {
-                        recordedAudio.Render(samples, musicPath, 1, audioEncoder.Write);
-                    }
-                    finally
-                    {
-                        audioEncoder.Finish();
+                        Segments.Join(recordClock.CurrentFrame, audioPath);
+                        return;
                     }
                     // AAC rounding can otherwise truncate the last reordered VA-API packets
-                    FFmpegAudioTools.MuxAudioVideo(encoder.Config.OutputPath, audioEncoder.OutputPath, tempOutput,
+                    FFmpegAudioTools.MuxAudioVideo(encoder.Config.OutputPath, audioPath, tempOutput,
                         trimToShortest: encoder is not VaapiEncoder);
                     File.Move(tempOutput, encoder.Config.OutputPath, true);
                 }
                 finally
                 {
                     if (File.Exists(tempOutput)) File.Delete(tempOutput);
-                    Directory.Delete(directory, true);
+                    musicSource?.Dispose();
+                    if (backgroundMusic != null)
+                    {
+                        backgroundMusic.Dispose();
+                        backgroundMusic = null;
+                    }
+                    else Directory.Delete(directory, true);
                 }
                 sw.Stop();
                 Console.WriteLine($"Audio rendering and muxing done in {sw.ElapsedMilliseconds}ms");
@@ -336,7 +341,8 @@ namespace osu_replay_renderer_netcore.CustomHosts
                 return now;
 
             double sourceTime = (gameplayTime.Value - gameplayOffset()) / 1000.0;
-            for (int i = musicSegments.Count - 1; i >= 0; i--)
+            int earliest = Math.Max(0, musicSegments.Count - BackgroundAudioRenderer.PendingIntervals);
+            for (int i = musicSegments.Count - 1; i >= earliest; i--)
             {
                 var segment = musicSegments[i];
                 double rate = segment.Frequency * segment.Tempo;
@@ -344,8 +350,6 @@ namespace osu_replay_renderer_netcore.CustomHosts
                 double duration = (segment.OutputEndSample - segment.OutputStartSample) / (double)audioFormat.SampleRate;
                 if (delta >= -0.000001 && delta <= duration * rate + 0.000001)
                     return Math.Clamp(segment.OutputStartSample + (long)Math.Round(delta / rate * audioFormat.SampleRate), 0, now);
-                if (i < musicSegments.Count - 2)
-                    break;
             }
             return now;
         }
@@ -416,6 +420,7 @@ namespace osu_replay_renderer_netcore.CustomHosts
 
         public void AudioEnded()
         {
+            Segments?.EndGameplay();
             if (!isAudioPlayed) return;
             gameplayClock?.ProcessFrame();
             isAudioPlayed = false;
@@ -532,6 +537,28 @@ namespace osu_replay_renderer_netcore.CustomHosts
             return getter.Invoke(this, null) as Container;
         }
 
+        private Container simulationRoot;
+
+        protected override void UpdateFrame()
+        {
+            // Keep gameplay on the same fixed clock while omitting draw nodes for the prefix
+            // Periodic draws service pending uploads and other work on the GL thread
+            if (Segments != null && recordingStarted && gameplayClock != null)
+            {
+                simulationRoot ??= getRoot();
+                const int simulationBatch = 48;
+                const int warmupFrames = 12;
+                for (int i = 0; i < simulationBatch && recordingStarted && recordClock.CurrentFrame + warmupFrames < Segments.StartFrame; i++)
+                {
+                    simulationRoot.UpdateSubTree();
+                    simulationRoot.UpdateSubTreeMasking();
+                    OnDraw();
+                }
+                if (!recordingStarted) return;
+            }
+            base.UpdateFrame();
+        }
+
         protected override void DrawFrame()
         {
             float scale = Window.Scale;
@@ -586,10 +613,7 @@ namespace osu_replay_renderer_netcore.CustomHosts
 
         private void OnDraw()
         {
-            if (encoder is null || !encoder.CanWrite)
-            {
-                return;
-            }
+            if (!recordingStarted) return;
 
             if (!timer.IsRunning)
             {
@@ -598,14 +622,27 @@ namespace osu_replay_renderer_netcore.CustomHosts
             }
 
             gameplayClock?.ProcessFrame();
-            if (!wrapper.WriteFrame(encoder))
-                return;
+            if (Segments == null || recordClock.CurrentFrame >= Segments.StartFrame)
+            {
+                // A failed replay can end before this worker ever owns a frame
+                if (!encoderStarted)
+                {
+                    encoder.Start();
+                    encoderStarted = true;
+                }
+                if (!encoder.CanWrite || !wrapper.WriteFrame(encoder)) return;
+            }
 
             UpdateSampleVoices();
 
+            bool done = Segments?.Advance(recordClock.CurrentFrame, gameplayClock?.CurrentTime) == true;
             recordClock.CurrentFrame++;
-
-            PrintFps();
+            if (done)
+            {
+                FinishRecording();
+                Exit();
+            }
+            if (Segments == null) PrintFps();
         }
     }
 }
