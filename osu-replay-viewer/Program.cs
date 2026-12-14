@@ -24,6 +24,16 @@ namespace osu_replay_renderer_netcore
         
         static void Main(string[] args)
         {
+            try { Run(args); }
+            catch (VaapiException error)
+            {
+                Environment.ExitCode = 1;
+                Console.Error.WriteLine($"[VA-API] {error.Message}");
+            }
+        }
+
+        private static void Run(string[] args)
+        {
             if (RealmLookup.TryHandleCommand(args, out int realmLookupExitCode))
             {
                 Environment.ExitCode = realmLookupExitCode;
@@ -325,7 +335,22 @@ namespace osu_replay_renderer_netcore
 
                     EncoderBase encoder;
 
-                    if (ShouldUseNvidiaGpuEncoder(orvConfig, config))
+                    if (orvConfig.FFmpegOptions.Mode == FFmpegMode.Vaapi)
+                    {
+                        if (!OperatingSystem.IsLinux())
+                            throw new CLIException { Cause = "VA-API", DisplayMessage = "VA-API recording requires Linux and an EGL OpenGL context" };
+
+                        try
+                        {
+                            encoder = new VaapiEncoder(config);
+                            encoderLifetime = (IDisposable)encoder;
+                        }
+                        catch (ArgumentException error)
+                        {
+                            throw new CLIException { Cause = "VA-API", DisplayMessage = error.Message };
+                        }
+                    }
+                    else if (ShouldUseNvidiaGpuEncoder(orvConfig, config))
                     {
                         if (config.PixelFormat != PixelFormatMode.NV12)
                         {

@@ -3,10 +3,10 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Runtime.ExceptionServices;
-using FFmpeg.AutoGen;
+using FFmpeg.AutoGen.Abstractions;
 using ManagedCuda;
 using ManagedCuda.BasicTypes;
-using static FFmpeg.AutoGen.ffmpeg;
+using static FFmpeg.AutoGen.Abstractions.ffmpeg;
 
 namespace osu_replay_renderer_netcore.CustomHosts.Record;
 
@@ -74,8 +74,7 @@ public unsafe class NvidiaGpuFFmpegEncoder : EncoderBase, IOpenGLTextureEncoder,
 
     public NvidiaGpuFFmpegEncoder(EncoderConfig config) : base(config)
     {
-        if (!string.IsNullOrWhiteSpace(Config.FFmpegPath))
-            ffmpeg.RootPath = Config.FFmpegPath;
+        FFmpegBindings.Initialize(config.FFmpegPath);
     }
 
     public static bool IsSupportedConfig(EncoderConfig config) => config.Encoder is "h264_nvenc" or "hevc_nvenc";

@@ -11,7 +11,8 @@ namespace osu_replay_renderer_netcore;
 public enum FFmpegMode
 {
     Pipe,
-    Binding
+    Binding,
+    Vaapi
 }
 
 public class GameSettings
@@ -55,6 +56,7 @@ public class Config
         [JsonProperty("video_encoder_preset")] public string VideoEncoderPreset = "slow";
         [JsonProperty("video_encoder_bitrate")] public string VideoEncoderBitrate = "100M";
         [JsonProperty("video_rate_control")] public VideoRateControl? VideoRateControl;
+        [JsonProperty("VideoRateControl")] private VideoRateControl? RateControlAlias { set => VideoRateControl = value; }
         [JsonProperty("video_quality")] public double? VideoQuality;
         [JsonProperty("video_encoder_max_bitrate")] public string VideoEncoderMaxBitrate;
         [JsonProperty("video_encoder_buffer_size")] public string VideoEncoderBufferSize;

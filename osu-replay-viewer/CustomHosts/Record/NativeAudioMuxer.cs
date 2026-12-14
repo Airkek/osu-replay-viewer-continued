@@ -1,8 +1,8 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
-using FFmpeg.AutoGen;
-using static FFmpeg.AutoGen.ffmpeg;
+using FFmpeg.AutoGen.Abstractions;
+using static FFmpeg.AutoGen.Abstractions.ffmpeg;
 
 namespace osu_replay_renderer_netcore.CustomHosts.Record;
 
@@ -34,8 +34,7 @@ internal unsafe sealed class NativeAudioMuxer : IDisposable
             codec = avcodec_alloc_context3(encoder);
             if (codec == null) throw new OutOfMemoryException("Could not allocate the AAC codec context");
             codec->sample_rate = sampleRate;
-            codec->channels = channels;
-            codec->channel_layout = (ulong)av_get_default_channel_layout(channels);
+            av_channel_layout_default(&codec->ch_layout, channels);
             codec->sample_fmt = AVSampleFormat.AV_SAMPLE_FMT_FLTP;
             codec->bit_rate = bitrate;
             codec->time_base = new AVRational { num = 1, den = sampleRate };
@@ -50,7 +49,7 @@ internal unsafe sealed class NativeAudioMuxer : IDisposable
             packet = av_packet_alloc();
             if (frame == null || packet == null) throw new OutOfMemoryException("Could not allocate AAC buffers");
             frame->format = (int)codec->sample_fmt;
-            frame->channel_layout = codec->channel_layout;
+            Check(av_channel_layout_copy(&frame->ch_layout, &codec->ch_layout), "Could not copy the AAC channel layout");
             frame->sample_rate = sampleRate;
             frame->nb_samples = codec->frame_size;
             if (frame->nb_samples <= 0) throw new InvalidOperationException("AAC encoder returned an invalid frame size");

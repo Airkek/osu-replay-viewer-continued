@@ -15,6 +15,8 @@ internal static class Program
     {
         Action[] tests =
         [
+            VaapiValidatesFormatAndTiming,
+            VaapiValidatesRateControl,
             UsesOneOwnerThreadAndDrainsInOrder,
             AppliesBackpressure,
             FailureUnblocksProducerAndReleasesPendingItems,
@@ -35,9 +37,43 @@ internal static class Program
             try { test(); Console.WriteLine($"PASS {test.Method.Name}"); }
             catch (Exception exception) { Console.Error.WriteLine($"FAIL {test.Method.Name}: {exception}"); return 1; }
         }
-        Console.WriteLine($"{tests.Length} GPU worker/packet contract tests passed without CUDA hardware");
+        Console.WriteLine($"{tests.Length} GPU encoder checks passed without GPU hardware");
         return 0;
     }
+
+    private static readonly EncoderConfig vaapi = new()
+    {
+        Encoder = "h264_vaapi", Resolution = new System.Drawing.Size(1280, 720),
+        FPS = 60, PixelFormat = PixelFormatMode.NV12
+    };
+
+    private static void VaapiValidatesFormatAndTiming()
+    {
+        Assert(VaapiSettings.Validate(vaapi) == 26, "Unexpected default QP");
+        Assert(VaapiSettings.Validate(vaapi with { Encoder = "hevc_vaapi", Quality = 29, FPS = 30 }) == 29, "HEVC rejected");
+        Reject(vaapi with { Encoder = "h264_nvenc" });
+        Reject(vaapi with { PixelFormat = PixelFormatMode.YUV420 });
+        Reject(vaapi with { Resolution = new(1279, 720) });
+        Reject(vaapi with { Resolution = new(1280, 721) });
+        Reject(vaapi with { Resolution = new(0, 720) });
+        Reject(vaapi with { FPS = 0 });
+        Reject(vaapi with { GopSize = -1 });
+    }
+
+    private static void VaapiValidatesRateControl()
+    {
+        foreach (double qp in new[] { 1, 26, 51 })
+            Assert(VaapiSettings.Validate(vaapi with { Quality = qp, RateControl = VideoRateControl.ConstantQuantizer }) == qp, "QP changed");
+        foreach (double qp in new[] { -1, 0, 25.5, 52, double.NaN, double.PositiveInfinity })
+            Reject(vaapi with { Quality = qp });
+        Reject(vaapi with { RateControl = VideoRateControl.ConstantQuality });
+        Reject(vaapi with { RateControl = VideoRateControl.VariableBitrate });
+        Reject(vaapi with { MaxBitrate = "5M" });
+        Reject(vaapi with { BufferSize = "1M" });
+    }
+
+    private static void Reject(EncoderConfig config) =>
+        Assert(Catch(() => VaapiSettings.Validate(config)) is ArgumentException, "Invalid VA-API config accepted");
 
     private static void UsesOneOwnerThreadAndDrainsInOrder()
     {
