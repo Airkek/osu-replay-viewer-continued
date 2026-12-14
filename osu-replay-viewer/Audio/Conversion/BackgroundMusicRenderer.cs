@@ -29,11 +29,14 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
         private MusicPlaybackSegment previous;
         private long observedSegments = 1;
         private long sourceLength;
+        private long decodedThrough;
+        private long readyBytes;
         private Exception failure;
         private string rejection;
         private bool completed;
         private bool disposed;
 
+        internal Action PcmAvailable { get; init; }
         internal bool IsRunning => !worker.IsCompleted;
         internal int MaximumPendingHorizons => 1;
         internal int NativeProcessId { get; private set; }
@@ -50,7 +53,7 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             this.createSource = createSource;
             this.initial = previous = initial;
             this.createOutput = createOutput ?? (path => new FileStream(path, FileMode.Create, FileAccess.Write,
-                FileShare.None, 65536, FileOptions.Asynchronous));
+                FileShare.Read, 1, FileOptions.Asynchronous));
             this.executable = executable.Contains('/') || executable.Contains('\\') ? Path.GetFullPath(executable) : executable;
             directory = Path.Combine(Path.GetTempPath(), $"orv-background-music-{Guid.NewGuid():N}");
             Directory.CreateDirectory(directory);
@@ -88,8 +91,33 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             after.Frequency == initial.Frequency && after.Tempo == initial.Tempo &&
             DynamicMusicRenderer.IsContinuous(before, after, format.SampleRate);
 
+        // Only copy complete, published segments whose source range has already been decoded
+        internal int CopyAvailable(IReadOnlyList<MusicPlaybackSegment> segments, int first, Stream output, float[] buffer)
+        {
+            long bytes = Volatile.Read(ref readyBytes);
+            long decoded = Volatile.Read(ref decodedThrough);
+            int frameBytes = format.Channels * sizeof(float);
+            int end = first;
+            while (end < segments.Count)
+            {
+                var segment = segments[end];
+                if (segment.OutputEndSample - initial.OutputStartSample > bytes / frameBytes ||
+                    segment.SourceStartSeconds * format.SampleRate +
+                    (segment.OutputEndSample - segment.OutputStartSample) * segment.Frequency * segment.Tempo > decoded)
+                    break;
+                end++;
+            }
+            if (end == first) return first;
+            using var rendered = new FileStream(Path.Combine(directory, "rendered.f32"), FileMode.Open,
+                FileAccess.Read, FileShare.ReadWrite);
+            rendered.Position = checked((segments[first].OutputStartSample - initial.OutputStartSample) * frameBytes);
+            DynamicMusicRenderer.CopyRenderedRun(decoded, format.SampleRate, format.Channels, segments, first, end,
+                rendered, output, buffer);
+            return end;
+        }
+
         internal bool TryComplete(IReadOnlyList<MusicPlaybackSegment> actual, long outputSamples,
-            string outputPath, out string reason)
+            string outputPath, out string reason, int copied = 0)
         {
             if (disposed || completed) throw new InvalidOperationException("Background music is already closed");
             completed = true;
@@ -126,9 +154,11 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
                     throw new InvalidDataException("Background music contains an incomplete PCM frame");
                 // Match the foreground apad and atrim without restarting the native DSP
                 if (rendered.Length < wantedBytes) rendered.SetLength(wantedBytes);
-                using var output = new FileStream(outputPath, FileMode.Create, FileAccess.Write);
+                using var output = new FileStream(outputPath, copied == 0 ? FileMode.Create : FileMode.Open, FileAccess.Write);
+                if (copied > 0)
+                    rendered.Position = checked((actual[copied - 1].OutputEndSample - initial.OutputStartSample) * channels * sizeof(float));
                 output.SetLength(checked(outputSamples * channels * sizeof(float)));
-                DynamicMusicRenderer.CopyRenderedRun(sourceLength, format.SampleRate, channels, actual, 0, actual.Count,
+                DynamicMusicRenderer.CopyRenderedRun(sourceLength, format.SampleRate, channels, actual, copied, actual.Count,
                     rendered, output, new float[checked(blockFrames * channels)]);
                 return true;
             }
@@ -188,7 +218,8 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
                      {
                          "-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-f", "f32le",
                          "-ar", sampleRate.ToString(CultureInfo.InvariantCulture), "-ac", channels.ToString(CultureInfo.InvariantCulture),
-                         "-i", "pipe:0", "-af", filter, "-f", "f32le", "-c:a", "pcm_f32le", "pipe:1"
+                         // Input format is explicit, so FFmpeg can start processing the first PCM block
+                         "-probesize", "32", "-analyzeduration", "1", "-i", "pipe:0", "-af", filter, "-f", "f32le", "-c:a", "pcm_f32le", "pipe:1"
                      })
                 process.StartInfo.ArgumentList.Add(argument);
             using var rendered = createOutput(Path.Combine(directory, "rendered.f32"));
@@ -200,7 +231,7 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             {
                 NativeProcessId = process.Id;
                 using var stop = cancellation.Token.Register(() => StopProcess(process));
-                output = process.StandardOutput.BaseStream.CopyToAsync(rendered);
+                output = CollectPcm(process.StandardOutput.BaseStream, rendered);
                 outputGuard = output.ContinueWith(_ => StopProcess(process), CancellationToken.None,
                     TaskContinuationOptions.NotOnRanToCompletion | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
                 diagnostics = ReadDiagnostics(process.StandardError);
@@ -248,6 +279,21 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             }
         }
 
+        private async Task CollectPcm(Stream source, Stream destination)
+        {
+            byte[] buffer = new byte[65536];
+            long written = 0;
+            int count;
+            while ((count = await source.ReadAsync(buffer).ConfigureAwait(false)) != 0)
+            {
+                await destination.WriteAsync(buffer.AsMemory(0, count)).ConfigureAwait(false);
+                written += count;
+                Volatile.Write(ref readyBytes, written);
+                if (written % buffer.Length < count)
+                    PcmAvailable?.Invoke();
+            }
+        }
+
         private long InputFrames(MusicPlaybackSegment last, double tail)
         {
             double sourceEnd = last.SourceStartSeconds +
@@ -267,6 +313,8 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
                 int frames = (int)Math.Min(blockFrames, target - written);
                 var values = buffer.AsSpan(0, frames * format.Channels);
                 BandLimitedPcmResampler.Read(source, initial.SourceStartSeconds * format.SampleRate + written, 1, values);
+                long end = checked((long)Math.Floor(initial.SourceStartSeconds * format.SampleRate + written + frames));
+                Volatile.Write(ref decodedThrough, Math.Min(source.Length, end));
                 WritePcm(input, values);
                 written += frames;
             }

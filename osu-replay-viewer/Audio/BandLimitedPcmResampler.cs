@@ -80,6 +80,20 @@ namespace osu_replay_renderer_netcore.Audio
                         int firstValue = checked((int)(centre - taps / 2 + 1 - windowStart) * channels);
                         int kernelOffset = phase * taps;
                         int outputOffset = frame * channels;
+                        if (channels == 2)
+                        {
+                            float left = 0, right = 0;
+                            for (int tap = 0; tap < taps; tap++)
+                            {
+                                float weight = kernel[kernelOffset + tap];
+                                int j = firstValue + 2 * tap;
+                                left += scratch[j] * weight;
+                                right += scratch[j + 1] * weight;
+                            }
+                            output[outputOffset] = left;
+                            output[outputOffset + 1] = right;
+                            continue;
+                        }
                         for (int tap = 0; tap < taps; tap++)
                         {
                             float weight = kernel[kernelOffset + tap];

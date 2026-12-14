@@ -92,7 +92,7 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             return Math.Abs(expectedSource - next.SourceStartSeconds) <= tolerance + 1e-9;
         }
 
-        private static void RenderResampledSegment(IPcmSource source, MusicPlaybackSegment segment, Stream output, float[] buffer)
+        internal static void RenderResampledSegment(IPcmSource source, MusicPlaybackSegment segment, Stream output, float[] buffer)
         {
             int channels = source.Format.Channels;
             output.Position = checked(segment.OutputStartSample * channels * sizeof(float));

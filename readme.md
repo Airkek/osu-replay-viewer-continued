@@ -50,6 +50,7 @@ Useful options to append to a viewing or recording command:
 | `--import-beatmap map.osz --preserve` | Import a beatmap and keep the source archive |
 | `--mod-override acronyms:HD` | Override replay mods; `acronyms:NM` clears them |
 | `--config config.json` | Use a different config file |
+| `--parallel 2` | Experimental MP4 recording with `--view file`. Use 2–4 video workers. The main process handles audio and results. If playback differs at a cut, the viewer retries sequentially. |
 | `--yes` | Accept prompts, including overwriting output files |
 
 Use `--view local <GUID>` for an imported replay, `--view online <score ID>` for a locally stored replay with that online ID, or `--view auto <beatmap ID>` for autoplay. `online` does not download replays.

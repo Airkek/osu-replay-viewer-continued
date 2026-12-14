@@ -402,7 +402,7 @@ namespace osu_replay_renderer_netcore
                     break;
                 case "file":
                     // ReplayFileLocation is already checked at CLI stage
-                    using (FileStream stream = new(ReplayFileLocation, FileMode.Open))
+                    using (FileStream stream = File.OpenRead(ReplayFileLocation))
                     {
                         var decoder = new RecorderScoreDecoder(RulesetStore, BeatmapManager);
 
@@ -488,6 +488,7 @@ namespace osu_replay_renderer_netcore
             Beatmap.Value = working;
             SelectedMods.Value = score.ScoreInfo.Mods;
             
+            Guid? selectedSkin = null;
             if (!string.IsNullOrEmpty(Skin))
             {
                 Live<SkinInfo> skin;
@@ -522,6 +523,7 @@ namespace osu_replay_renderer_netcore
                 }
 
                 SelectSkin(skin);
+                selectedSkin = skin.Value.ID;
                 LocalConfig.GetBindable<bool>(OsuSetting.BeatmapColours).Value = settings.BeatmapColors;
                 LocalConfig.GetBindable<bool>(OsuSetting.BeatmapSkins).Value = settings.BeatmapSkin;
                 LocalConfig.GetBindable<bool>(OsuSetting.BeatmapHitsounds).Value = settings.BeatmapHitsounds;
@@ -529,6 +531,7 @@ namespace osu_replay_renderer_netcore
                 LocalConfig.GetBindable<double>(OsuSetting.DimLevel).Value = settings.BackgroundDim;
             }
 
+            (Host as ReplayRecordGameHost)?.Segments?.StartWorkers(this, selectedSkin);
             if (Host is ReplayRecordGameHost recordHost && recordHost.NeedAudio)
             {
                 string musicPath = GetCurrentBeatmapAudioPath();
@@ -575,6 +578,7 @@ namespace osu_replay_renderer_netcore
                 Console.WriteLine($"Player loaded in {sw.ElapsedMilliseconds}ms");
                 if (Host is ReplayRecordGameHost record)
                 {
+                    record.Segments?.Track(Player.GameplayState, score);
                     record.StartRecording();
                 }
             };
@@ -667,6 +671,7 @@ namespace osu_replay_renderer_netcore
 
             if (newScreen is SoloResultsScreen soloResult)
             {
+                (Host as ReplayRecordGameHost)?.Segments?.EndGameplay();
                 soloResult.OnLoadComplete += (d) =>
                 {
                     //MethodInfo internalChildMethod = typeof(CompositeDrawable).GetDeclaredMethod("get_InternalChild");

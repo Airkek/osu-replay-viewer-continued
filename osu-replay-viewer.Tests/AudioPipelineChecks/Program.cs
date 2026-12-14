@@ -263,6 +263,37 @@ Check("recorded music and effects mix once across file and event boundaries", ()
         AssertPcm(output, expected);
     });
 });
+Check("incremental mix preserves fractional voices, event order and partial chunks", () =>
+{
+    var recorded = new RecordedAudioMixer(new AudioFormat());
+    int id = recorded.StartVoice(7, Mono(.3f, .1f, -.2f), .5, .9371, loop: true);
+    recorded.StopVoice(15623, id);
+    WithRawMusic(Signal(16001 * 2), path =>
+    {
+        using var stream = File.OpenRead(path);
+        using var output = new MemoryStream();
+        var playback = new RecordedAudioMixer.Playback(recorded, .5, output.Write);
+        playback.Advance(stream, 4198);
+        Assert(playback.Position == 4103, "split an incomplete chunk");
+        recorded.UpdateVoice(4200, id, .3, 1.02);
+        recorded.UpdateVoice(4200, id, .1, 1.3);
+        playback.Advance(stream, 8000);
+        recorded.StartVoice(8037, Mono(.1f), 1);
+        playback.Advance(stream, 12300);
+        playback.Advance(stream, 16001, final: true);
+        Assert(output.ToArray().AsSpan().SequenceEqual(RenderRecorded(recorded, 16001, path, .5)),
+            "incremental PCM differs from full timeline");
+    });
+});
+Check("late hitsounds invalidate only the speculative output", () =>
+{
+    var recorded = new RecordedAudioMixer(new AudioFormat { Channels = 1 });
+    var playback = new RecordedAudioMixer.Playback(recorded, 1, _ => { });
+    playback.Advance(null, 5000);
+    recorded.StartVoice(1, Mono(.5f), 1);
+    Throws<InvalidDataException>(() => playback.Advance(null, 5100, final: true));
+    AssertPcm(RenderRecorded(recorded, 3), new[] { 0f, .5f, 0f });
+});
 Check("recorded music length mismatch fails before encoding", () =>
 {
     var recorded = new RecordedAudioMixer(new AudioFormat());
