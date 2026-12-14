@@ -17,6 +17,6 @@
     <Compile Include="../../osu-replay-viewer/Record/RenderWrapper.cs" Link="RenderWrapper.cs" />
     <Compile Include="../../osu-replay-viewer/Record/GLRendererWrapper.cs" Link="GLRendererWrapper.cs" />
     <Compile Include="../../osu-replay-viewer/Record/VeldridDeviceWrapper.cs" Link="VeldridDeviceWrapper.cs" />
-    <PackageReference Include="ppy.osu.Framework" Version="2026.921.1" />
+    <PackageReference Include="ppy.osu.Framework" Version="2026.1117.0" />
   </ItemGroup>
 </Project>
