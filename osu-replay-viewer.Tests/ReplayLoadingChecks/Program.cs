@@ -21,6 +21,7 @@ using osu.Game.Rulesets.Taiko;
 using osu.Game.Scoring;
 using osu.Game.Scoring.Legacy;
 using osu_replay_renderer_netcore;
+using osu_replay_renderer_netcore.CustomHosts.Record;
 
 var assembly = typeof(GameSettings).Assembly;
 var compatibility = assembly.GetType("osu_replay_renderer_netcore.ReplayCompatibility", true)!;
@@ -32,6 +33,32 @@ if (args.Length > 0)
 }
 
 int checks = 0;
+Check("FFmpeg modes and rate controls are case-insensitive and save with canonical names", () =>
+{
+    string path = Path.GetTempFileName();
+    try
+    {
+        foreach (var mode in Enum.GetValues<FFmpegMode>())
+        foreach (var rate in Enum.GetValues<VideoRateControl>())
+        foreach (string key in new[] { "VIDEO_RATE_CONTROL", "vIdEoRaTeCoNtRoL" })
+        {
+            File.WriteAllText(path, $$"""
+                { "ffmpeg_options": { "MoDe": "{{mode.ToString().ToUpperInvariant()}}", "{{key}}": "{{rate.ToString().ToLowerInvariant()}}" } }
+                """);
+            var options = Config.ReadFromFile(path).FFmpegOptions;
+            Assert(options.Mode == mode && options.VideoRateControl == rate, $"Cannot load {mode}/{rate} via {key}");
+            using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            var saved = document.RootElement.GetProperty("ffmpeg_options");
+            Assert(saved.GetProperty("mode").GetString() == mode.ToString(), "Noncanonical mode");
+            Assert(saved.GetProperty("video_rate_control").GetString() == rate.ToString(), "Noncanonical rate control");
+            Assert(!saved.TryGetProperty("VideoRateControl", out _), "Rate control alias leaked into output");
+        }
+        File.WriteAllText(path, """{"ffmpeg_options":{"mode":"bInDiNg","video_rate_control":null}}""");
+        var binding = Config.ReadFromFile(path).FFmpegOptions;
+        Assert(binding.Mode == FFmpegMode.Binding && binding.VideoRateControl == null, "Nullable rate control changed");
+    }
+    finally { File.Delete(path); }
+});
 Check("official rulesets and supported mods remain accepted", () =>
 {
     foreach (var ruleset in new Ruleset[] { new OsuRuleset(), new TaikoRuleset(), new CatchRuleset(), new ManiaRuleset() })

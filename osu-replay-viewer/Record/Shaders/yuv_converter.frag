@@ -6,7 +6,12 @@ uniform vec2 uResolution; // Width, Height of the source image
 uniform int uPixelFormat; // 0=YUV420, 1=YUV444, 2=NV12
 uniform int uColorSpace;  // 0=BT601, 1=BT709
 
+#ifdef NV12_PLANES
+uniform int uPlane;
+out vec2 fragColor;
+#else
 out float fragColor;
+#endif
 
 // BT.601 coefficients (SD)
 const vec3 BT601_Y = vec3(0.299, 0.587, 0.114);
@@ -56,6 +61,15 @@ void main() {
 
     vec3 rgb;
 
+#ifdef NV12_PLANES
+    if (uPlane == 0) {
+        rgb = sampleRGB(destX, H - 1.0 - destY, W, H);
+        fragColor = vec2(getY(rgb), 0.0);
+    } else {
+        rgb = sampleRGB(destX * 2.0 + 0.5, H - 1.0 - destY * 2.0, W, H);
+        fragColor = vec2(getU(rgb), getV(rgb));
+    }
+#else
     if (uPixelFormat == 1) {
         // YUV444: Width x Height*3
         // Layout: Y plane (0 to H-1), U plane (H to 2H-1), V plane (2H to 3H-1)
@@ -138,4 +152,5 @@ void main() {
             }
         }
     }
+#endif
 }

@@ -25,6 +25,10 @@ public class GLRendererWrapper : RenderWrapper
     private int[] yuvFbos;
     private int[] yuvTextures;
     private int yuvIndex;
+    private IOpenGLPlaneEncoder planeEncoder;
+    private readonly IRenderer renderer;
+    private FieldInfo backbuffer;
+    private int originalFramebuffer, sceneFramebuffer, sceneDepth;
     private int sourceTexture;
     private int vao, vbo;
     private bool resourcesInitialized = false;
@@ -104,6 +108,8 @@ public class GLRendererWrapper : RenderWrapper
         var basePath = AppDomain.CurrentDomain.BaseDirectory;
         string vertexShaderSource = File.ReadAllText(Path.Combine(basePath, "Record", "Shaders", "yuv_converter.vert"));
         string fragmentShaderSource = File.ReadAllText(Path.Combine(basePath, "Record", "Shaders", "yuv_converter.frag"));
+        if (planeEncoder != null)
+            fragmentShaderSource = fragmentShaderSource.Insert(fragmentShaderSource.IndexOf('\n') + 1, "#define NV12_PLANES\n");
 
         int vertexShader = GL.CreateShader(ShaderType.VertexShader);
         GL.ShaderSource(vertexShader, vertexShaderSource);
@@ -125,12 +131,7 @@ public class GLRendererWrapper : RenderWrapper
 
         Console.WriteLine($"[GLRendererWrapper] Shader loaded for pixel format: {PixelFormat}, color space: {ColorSpace}");
 
-        // Source Texture
-        sourceTexture = GL.GenTexture();
-        GL.BindTexture(TextureTarget.Texture2D, sourceTexture);
-        GL.TexImage2D((All)TextureTarget.Texture2D, 0, (All)PixelInternalFormat.Rgb, DesiredSize.Width, DesiredSize.Height, 0, (All)osuTK.Graphics.ES30.PixelFormat.Rgb, (All)PixelType.UnsignedByte, IntPtr.Zero);
-        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
-        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+        if (planeEncoder == null) CreateSourceTexture();
 
         yuvTextures = new int[textureCount];
         yuvFbos = new int[textureCount];
@@ -196,10 +197,75 @@ public class GLRendererWrapper : RenderWrapper
         if (graphicsSurfaceObj is not IOpenGLGraphicsSurface or not IGraphicsSurface)
             throw new NotSupportedException("graphicsSurface has unexpected type");
 
+        this.renderer = renderer;
         surface = (IGraphicsSurface)graphicsSurfaceObj;
         openGLSurface = (IOpenGLGraphicsSurface)graphicsSurfaceObj;
 
         Console.WriteLine($"[GLRendererWrapper] Initialized with pixel format: {pixelFormat}, color space: {colorSpace}");
+    }
+
+    private void CreateSourceTexture()
+    {
+        sourceTexture = GL.GenTexture();
+        GL.BindTexture(TextureTarget.Texture2D, sourceTexture);
+        var format = planeEncoder == null ? All.Rgb : All.Rgba;
+        GL.TexImage2D((All)TextureTarget.Texture2D, 0, format, DesiredSize.Width, DesiredSize.Height,
+            0, format, (All)PixelType.UnsignedByte, IntPtr.Zero);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameter(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+    }
+
+    internal void SetPlaneEncoder(IOpenGLPlaneEncoder encoder)
+    {
+        // Hidden EGL windows may keep the launch size even after SDL reports a resize
+        // Render straight into the shader input so the window never clips the scene
+        planeEncoder = encoder;
+        backbuffer = GLRendererType.GetField("backbufferFramebuffer", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new MissingFieldException(GLRendererType.FullName, "backbufferFramebuffer");
+        originalFramebuffer = (int)backbuffer.GetValue(renderer);
+        WithGLContext(() =>
+        {
+            GL.GetInteger(GetPName.DrawFramebufferBinding, out int oldFbo);
+            GL.GetInteger(GetPName.TextureBinding2D, out int oldTexture);
+            GL.GetInteger(GetPName.RenderbufferBinding, out int oldDepth);
+            try
+            {
+                CreateSourceTexture();
+                GL.GenFramebuffers(1, out sceneFramebuffer);
+                GL.BindFramebuffer(FramebufferTarget.Framebuffer, sceneFramebuffer);
+                GL.FramebufferTexture2D((All)FramebufferTarget.Framebuffer, (All)FramebufferAttachment.ColorAttachment0,
+                    (All)TextureTarget.Texture2D, sourceTexture, 0);
+                GL.GenRenderbuffers(1, out sceneDepth);
+                GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, sceneDepth);
+                GL.RenderbufferStorage(RenderbufferTarget.Renderbuffer, RenderbufferInternalFormat.Depth24Stencil8,
+                    DesiredSize.Width, DesiredSize.Height);
+                GL.FramebufferRenderbuffer(FramebufferTarget.Framebuffer, FramebufferAttachment.DepthStencilAttachment,
+                    RenderbufferTarget.Renderbuffer, sceneDepth);
+                if (GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) != FramebufferErrorCode.FramebufferComplete)
+                    throw new InvalidOperationException("Cannot render to the offscreen framebuffer");
+                backbuffer.SetValue(renderer, sceneFramebuffer);
+            }
+            catch
+            {
+                ReleaseScene();
+                throw;
+            }
+            finally
+            {
+                GL.BindFramebuffer(FramebufferTarget.Framebuffer, oldFbo);
+                GL.BindTexture(TextureTarget.Texture2D, oldTexture);
+                GL.BindRenderbuffer(RenderbufferTarget.Renderbuffer, oldDepth);
+            }
+        });
+    }
+
+    private void ReleaseScene()
+    {
+        backbuffer.SetValue(renderer, originalFramebuffer);
+        GL.DeleteFramebuffers(1, new[] { sceneFramebuffer });
+        GL.DeleteRenderbuffers(1, new[] { sceneDepth });
+        GL.DeleteTextures(1, new[] { sourceTexture });
+        sceneFramebuffer = sceneDepth = sourceTexture = 0;
     }
 
     public override bool WriteFrame(EncoderBase encoder)
@@ -242,33 +308,28 @@ public class GLRendererWrapper : RenderWrapper
 
         try
         {
-            InitializeResources(textureEncoder == null ? 1 : Math.Clamp(textureEncoder.TextureBufferCount, 2, 3));
-            GL.BindFramebuffer(FramebufferTarget.Framebuffer, oldFbo);
-            int yuvTexture = yuvTextures[yuvIndex];
-            int yuvFbo = yuvFbos[yuvIndex];
-            textureEncoder?.PrepareOpenGLTexture(yuvTexture);
-
-            // 1. Copy current framebuffer to sourceTexture
-            GL.ActiveTexture(TextureUnit.Texture0);
-            GL.BindTexture(TextureTarget.Texture2D, sourceTexture);
-
-            // Ensure no error before we start
-            while (GL.GetError() != ErrorCode.NoError) {}
-
-            GL.CopyTexSubImage2D((All)TextureTarget.Texture2D, 0, 0, 0, 0, 0, DesiredSize.Width, DesiredSize.Height);
-
-            var err = GL.GetError();
-            if (err != ErrorCode.NoError) Console.WriteLine($"GL Error after CopyTexSubImage2D: {err}");
-
-            // 2. Render to YUV FBO
-            GL.BindFramebuffer(FramebufferTarget.Framebuffer, yuvFbo);
-
-            if (GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer) != FramebufferErrorCode.FramebufferComplete)
+            if (!resourcesInitialized)
             {
-                 Console.WriteLine($"Framebuffer incomplete: {GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer)}");
+                int textureCount = textureEncoder == null ? 1 : Math.Clamp(textureEncoder.TextureBufferCount, 2, 3);
+                InitializeResources(planeEncoder == null ? textureCount : 0);
             }
+            GL.BindFramebuffer(FramebufferTarget.Framebuffer, oldFbo);
+            textureEncoder?.PrepareOpenGLTexture(yuvTextures[yuvIndex]);
 
-            GL.Viewport(0, 0, DesiredSize.Width, fboHeight);
+            if (planeEncoder == null)
+            {
+                // 1. Copy current framebuffer to sourceTexture
+                GL.ActiveTexture(TextureUnit.Texture0);
+                GL.BindTexture(TextureTarget.Texture2D, sourceTexture);
+
+                // Ensure no error before we start
+                while (GL.GetError() != ErrorCode.NoError) {}
+
+                GL.CopyTexSubImage2D((All)TextureTarget.Texture2D, 0, 0, 0, 0, 0, DesiredSize.Width, DesiredSize.Height);
+
+                var err = GL.GetError();
+                if (err != ErrorCode.NoError) Console.WriteLine($"GL Error after CopyTexSubImage2D: {err}");
+            }
 
             GL.Disable(EnableCap.ScissorTest);
             GL.Disable(EnableCap.Blend);
@@ -286,12 +347,23 @@ public class GLRendererWrapper : RenderWrapper
             GL.Uniform1(GL.GetUniformLocation(shaderProgram, "uColorSpace"), GetColorSpaceUniform());
 
             GL.BindVertexArray(vao);
+            if (planeEncoder != null)
+            {
+                planeEncoder.WriteOpenGLPlanes(sourceTexture, shaderProgram);
+                return;
+            }
+
+            GL.BindFramebuffer(FramebufferTarget.Framebuffer, yuvFbos[yuvIndex]);
+            var status = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+            if (status != FramebufferErrorCode.FramebufferComplete)
+                Console.WriteLine($"Framebuffer incomplete: {status}");
+            GL.Viewport(0, 0, DesiredSize.Width, fboHeight);
             GL.DrawArrays(PrimitiveType.TriangleStrip, 0, 4);
 
             if (textureEncoder != null)
             {
                 GL.Flush();
-                textureEncoder.WriteOpenGLTexture(yuvTexture, DesiredSize.Width, fboHeight, PixelFormat);
+                textureEncoder.WriteOpenGLTexture(yuvTextures[yuvIndex], DesiredSize.Width, fboHeight, PixelFormat);
                 yuvIndex = (yuvIndex + 1) % yuvTextures.Length;
                 return;
             }
@@ -393,7 +465,7 @@ public class GLRendererWrapper : RenderWrapper
 
     public override void ReleaseResources()
     {
-        if (!pboInitialized && !resourcesInitialized) return;
+        if (!pboInitialized && !resourcesInitialized && sceneFramebuffer == 0) return;
         WithGLContext(() =>
         {
             try { pboRing?.ReleaseMappings(); }
@@ -405,11 +477,19 @@ public class GLRendererWrapper : RenderWrapper
                     pboInitialized = false;
                     pboRing = null;
                 }
+                if (sceneFramebuffer != 0)
+                {
+                    planeEncoder.ReleaseOpenGLTargets();
+                    ReleaseScene();
+                }
                 if (resourcesInitialized)
                 {
-                    GL.DeleteFramebuffers(yuvFbos.Length, yuvFbos);
-                    GL.DeleteTextures(yuvTextures.Length, yuvTextures);
-                    GL.DeleteTextures(1, new[] { sourceTexture });
+                    if (planeEncoder == null)
+                    {
+                        GL.DeleteFramebuffers(yuvFbos.Length, yuvFbos);
+                        GL.DeleteTextures(yuvTextures.Length, yuvTextures);
+                        GL.DeleteTextures(1, new[] { sourceTexture });
+                    }
                     GL.DeleteBuffers(1, new[] { vbo });
                     GL.DeleteVertexArrays(1, new[] { vao });
                     GL.DeleteProgram(shaderProgram);

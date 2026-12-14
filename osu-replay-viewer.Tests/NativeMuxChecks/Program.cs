@@ -1,8 +1,8 @@
 using System.Buffers.Binary;
-using FFmpeg.AutoGen;
+using FFmpeg.AutoGen.Abstractions;
 using osu_replay_renderer_netcore.CustomHosts.Record;
 using osu_replay_renderer_netcore.Audio.Conversion;
-using static FFmpeg.AutoGen.ffmpeg;
+using static FFmpeg.AutoGen.Abstractions.ffmpeg;
 
 unsafe class Program
 {
@@ -10,12 +10,12 @@ unsafe class Program
     {
         string libraries = Environment.GetEnvironmentVariable("ORV_FFMPEG_NATIVE_LIBS");
         string executable = Environment.GetEnvironmentVariable("ORV_FFMPEG");
-        if (string.IsNullOrWhiteSpace(libraries) || string.IsNullOrWhiteSpace(executable))
+        if (string.IsNullOrWhiteSpace(executable))
         {
-            Console.WriteLine("SKIP native mux checks: set ORV_FFMPEG_NATIVE_LIBS and ORV_FFMPEG");
+            Console.WriteLine("SKIP native mux checks: set ORV_FFMPEG");
             return 0;
         }
-        ffmpeg.RootPath = libraries;
+        FFmpegBindings.Initialize(libraries);
         FFmpegAudioTools.FFmpegExec = executable;
         int passed = 0;
         string directory = Path.Combine(Path.GetTempPath(), "orv-native-mux-" + Guid.NewGuid().ToString("N"));
@@ -114,7 +114,7 @@ unsafe class Program
             Encoder = "mpeg4",
             Preset = "slow",
             Bitrate = "1M",
-            FFmpegPath = ffmpeg.RootPath,
+            FFmpegPath = Environment.GetEnvironmentVariable("ORV_FFMPEG_NATIVE_LIBS"),
             PixelFormat = PixelFormatMode.YUV420,
             ColorSpace = ColorSpaceMode.BT709
         };

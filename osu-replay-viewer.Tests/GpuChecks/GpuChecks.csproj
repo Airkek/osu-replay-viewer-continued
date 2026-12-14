@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../osu-replay-viewer/CustomHosts/Record/EncoderBase.cs" Link="EncoderBase.cs" />
+    <Compile Include="../../osu-replay-viewer/CustomHosts/Record/VaapiSettings.cs" Link="VaapiSettings.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/EncoderWorker.cs" Link="EncoderWorker.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/EncoderPacketPump.cs" Link="EncoderPacketPump.cs" />
   </ItemGroup>

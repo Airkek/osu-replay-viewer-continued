@@ -94,7 +94,7 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
             return buffer;
         }
 
-        public static void MuxAudioVideo(string videoPath, string audioPath, string outputPath)
+        public static void MuxAudioVideo(string videoPath, string audioPath, string outputPath, bool trimToShortest = true)
         {
             using var ffmpeg = new Process
             {
@@ -104,8 +104,10 @@ namespace osu_replay_renderer_netcore.Audio.Conversion
                     CreateNoWindow = true
                 }
             };
-            foreach (string argument in new[] { "-y", "-i", videoPath, "-i", audioPath, "-c:v", "copy", "-c:a", "copy", "-map", "0:v", "-map", "1:a", "-shortest", outputPath })
+            foreach (string argument in new[] { "-y", "-i", videoPath, "-i", audioPath, "-c:v", "copy", "-c:a", "copy", "-map", "0:v", "-map", "1:a" })
                 ffmpeg.StartInfo.ArgumentList.Add(argument);
+            if (trimToShortest) ffmpeg.StartInfo.ArgumentList.Add("-shortest");
+            ffmpeg.StartInfo.ArgumentList.Add(outputPath);
             ffmpeg.Start();
             ffmpeg.WaitForExit();
             if (ffmpeg.ExitCode != 0)

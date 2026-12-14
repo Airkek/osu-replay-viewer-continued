@@ -1,6 +1,6 @@
 using System;
 using System.Buffers;
-using FFmpeg.AutoGen;
+using FFmpeg.AutoGen.Abstractions;
 using System.Collections.Generic;
 
 namespace osu_replay_renderer_netcore.CustomHosts.Record
@@ -25,10 +25,7 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
 
         public FFmpegAutoGenEncoder(EncoderConfig config) : base(config)
         {
-            if (!string.IsNullOrWhiteSpace(Config.FFmpegPath))
-            {
-                ffmpeg.RootPath = Config.FFmpegPath;
-            }
+            FFmpegBindings.Initialize(config.FFmpegPath);
         }
 
 
@@ -137,7 +134,7 @@ namespace osu_replay_renderer_netcore.CustomHosts.Record
                 _swsContext = ffmpeg.sws_getContext(
                     Config.Resolution.Width, Config.Resolution.Height, AVPixelFormat.AV_PIX_FMT_RGB24,
                     Config.Resolution.Width, Config.Resolution.Height, AVPixelFormat.AV_PIX_FMT_YUV420P,
-                    ffmpeg.SWS_POINT, null, null, null);
+                    (int)SwsFlags.SWS_POINT, null, null, null);
             }
 
             videoPacket = ffmpeg.av_packet_alloc();

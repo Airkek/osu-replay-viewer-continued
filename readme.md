@@ -105,7 +105,9 @@ Do not combine `video_quality` with VBR/CBR, or bitrate limits with CQP.
 
 Recording uses SingleThread execution to preserve replay accuracy. Replays with speed changes that preserve pitch require FFmpeg's `rubberband` filter; check it with `ffmpeg -hide_banner -h filter=rubberband`. Allow temporary disk space for audio processing.
 
-The default `Pipe` mode uses the FFmpeg executable. `Binding` mode additionally requires compatible FFmpeg shared libraries configured through `libraries_path`.
+`Pipe` uses the FFmpeg executable. `Binding` (including CUDA/NVENC) and `Vaapi` also require FFmpeg 8 shared libraries on the system search path or in `ffmpeg_options.libraries_path`.
+
+For zero-copy VA-API on Linux, use `mode: Vaapi`, `video_encoder: h264_vaapi` or `hevc_vaapi`, and `output_options.pixel_format: NV12`. Requires EGL with DMA-BUF support. `video_quality` sets the quantizer (1–51, default 26). `VAAPI_DEVICE` defaults to `/dev/dri/renderD128`.
 
 ## osu! API
 

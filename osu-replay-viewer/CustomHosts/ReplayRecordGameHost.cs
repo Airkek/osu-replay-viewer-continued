@@ -263,7 +263,9 @@ namespace osu_replay_renderer_netcore.CustomHosts
                     {
                         audioEncoder.Finish();
                     }
-                    FFmpegAudioTools.MuxAudioVideo(encoder.Config.OutputPath, audioEncoder.OutputPath, tempOutput);
+                    // AAC rounding can otherwise truncate the last reordered VA-API packets
+                    FFmpegAudioTools.MuxAudioVideo(encoder.Config.OutputPath, audioEncoder.OutputPath, tempOutput,
+                        trimToShortest: encoder is not VaapiEncoder);
                     File.Move(tempOutput, encoder.Config.OutputPath, true);
                 }
                 finally
@@ -425,9 +427,9 @@ namespace osu_replay_renderer_netcore.CustomHosts
         {
             var type = rendererType;
 
-            if (encoder is IOpenGLTextureEncoder && type != GlRenderer.Legacy)
+            if (encoder is IOpenGLTextureEncoder or IOpenGLPlaneEncoder && type != GlRenderer.Legacy)
             {
-                Console.WriteLine("[Renderer] NVIDIA GPU encoder requires legacy OpenGL renderer; switching renderer to Legacy.");
+                Console.WriteLine("[Renderer] Using Legacy OpenGL for direct GPU encoding");
                 type = GlRenderer.Legacy;
             }
 
@@ -544,6 +546,8 @@ namespace osu_replay_renderer_netcore.CustomHosts
             {
                 setupHostInRender = true;
                 SetupHostInRender();
+                if (encoder is IOpenGLPlaneEncoder planes)
+                    ((GLRendererWrapper)wrapper).SetPlaneEncoder(planes);
             }
 
             var root = getRoot();

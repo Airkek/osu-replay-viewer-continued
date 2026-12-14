@@ -1,7 +1,7 @@
 using System;
 using System.Globalization;
-using FFmpeg.AutoGen;
-using static FFmpeg.AutoGen.ffmpeg;
+using FFmpeg.AutoGen.Abstractions;
+using static FFmpeg.AutoGen.Abstractions.ffmpeg;
 
 namespace osu_replay_renderer_netcore.CustomHosts.Record;
 

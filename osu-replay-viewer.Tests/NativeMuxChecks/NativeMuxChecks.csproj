@@ -10,6 +10,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/NativeAudioMuxer.cs" Link="NativeAudioMuxer.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/AudioBuffer.cs" Link="AudioBuffer.cs" />
+    <Compile Include="../../osu-replay-viewer/Audio/IPcmSource.cs" Link="IPcmSource.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/AudioFormat.cs" Link="AudioFormat.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/Conversion/FloatWaveReader.cs" Link="FloatWaveReader.cs" />
     <Compile Include="../../osu-replay-viewer/Audio/Conversion/FFmpegAudioTools.cs" Link="FFmpegAudioTools.cs" />
@@ -19,7 +20,8 @@
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/FFmpegAutoGenEncoder.cs" Link="FFmpegAutoGenEncoder.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/FFmpegEncoderOptions.cs" Link="FFmpegEncoderOptions.cs" />
     <Compile Include="../../osu-replay-viewer/CustomHosts/Record/NativeEncoderSettings.cs" Link="NativeEncoderSettings.cs" />
-    <PackageReference Include="FFmpeg.AutoGen" Version="4.3.0.1" />
+    <Compile Include="../../osu-replay-viewer/CustomHosts/Record/FFmpegBindings.cs" Link="FFmpegBindings.cs" />
+    <PackageReference Include="FFmpeg.AutoGen.Bindings.DynamicallyLoaded" Version="8.0.0.1" />
     <PackageReference Include="SoundTouch.Net" Version="2.3.2" />
     <PackageReference Include="ManagedBass" Version="3.1.1" />
   </ItemGroup>
